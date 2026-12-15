@@ -68,4 +68,5 @@ class StorageTests(unittest.TestCase):
             old = Path(tmp) / "_internal" / "data" / "time_tracker.db"
             old.parent.mkdir(parents=True)
             old.touch()
-            self.assertEqual(default_database(), old)
+            # Windows runners may expose the same temp directory under its 8.3 alias.
+            self.assertTrue(default_database().samefile(old))
