@@ -1,98 +1,94 @@
-# Desktop Time Tracker (Python + Tkinter + SQLite)
+# Half Past
 
-Desktop Time Tracker is a lightweight offline desktop app for tracking work time by project.
-Built with Python, Tkinter, and SQLite, it supports live timer sessions, manual entries, editing, search, sorting, CSV export, and Windows EXE packaging.
+A desktop time log for people who switch between projects. Pick a project, type a task, and start the timer. The hands show local time. The large digits count how long you've been working.
 
-## Features
+![Half Past running on Windows with an example week of design work](docs/half-past.png)
 
-- Start and stop a live active timer.
-- Manage projects (add and delete).
-- Create manual time entries.
-- Edit and delete entries.
-- Search by project or description.
-- Sort table columns by clicking headers.
-- Zebra table rows and auto-fit column widths.
-- Filter entries by date range.
-- Export filtered entries to CSV.
-- Restore active session on next launch.
-- Safe close dialog when timer is active.
+## Run
 
-## UI Details
+Half Past uses Python 3.10+ with Tk and SQLite. All runtime code uses the Python standard library. If your Linux distribution packages Tk separately, install its `python3-tk` package first.
 
-- Date hints:
-  - manual entry: `YYYY-MM-DD HH:MM:SS`
-  - filters: `YYYY-MM-DD`
-- Timer status color changes when tracking is active.
-- Hotkeys:
-  - `Ctrl+F` focus search
-  - `Delete` delete selected table row
-  - `Ctrl+S` save manual entry
-  - edit dialog: `Ctrl+S` save, `Esc` cancel
-
-## Quick Start
-
-```bash
+```sh
+git clone https://github.com/uncleJumbik/half-past.git
+cd half-past
 python main.py
 ```
 
-After first launch, local database is created at:
+On Windows you can also download the **HalfPast-Windows** artifact from a successful [GitHub Actions run](https://github.com/uncleJumbik/half-past/actions/workflows/ci.yml), extract it, and open `HalfPast.exe`. The builds are unsigned.
 
-- `data/time_tracker.db`
+## Keep a time log
 
-## Build EXE (Windows)
+- **Start a session.** Choose **Projects** to add or rename a project. Pick one in the timer, enter an optional description, and press **Start timer**. **Stop & save** writes the entry and clears the running timer in one database transaction.
+- **Leave work running.** Close the window and choose **No** when asked to stop. Half Past stores the start time, so you can reopen the application later. Time spent asleep or powered off counts too.
+- **Fill a gap.** Choose **Add entry**. Start and end accept `YYYY-MM-DD HH:MM` or `YYYY-MM-DD HH:MM:SS`. Double-click a row to edit it. Use its **…** menu to repeat a task or delete the entry.
+- **Review a week.** Hover over a bar for its total. Click to filter to that date, then click again to show all dates. Use **All dates** for presets or a custom range.
+- **Export a report.** Search across tasks and projects, then click a column heading to sort. **Export CSV** writes every matching completed entry in that order. The file uses UTF-8 with a BOM. Text beginning with a spreadsheet formula marker gets a leading apostrophe in the export.
 
-Install build dependencies and build in folder mode:
+![Compact layout showing filtered entries](docs/filtered.png)
+
+The chart counts time inside each day, including the running timer. Weeks start on Monday. The log groups completed sessions by their **start date**. For example, a session from 23:30 to 00:15 adds 30 minutes to Monday and 15 to Tuesday, with one 45-minute entry on Monday. Overlapping manual entries each count toward totals.
+
+Half Past follows local wall-clock time, preserving the original SQLite timestamp format. Clock changes and daylight-saving transitions can affect elapsed time. If the clock moves behind a running session’s start, correct the system clock or wait until it passes the start before stopping. The pending session stays in the database.
+
+## Keyboard
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl + Enter | Start or stop the timer in the main window |
+| Ctrl + N or Ctrl + S | Open the manual entry editor |
+| Ctrl + S in an editor | Save the entry or apply dates |
+| Ctrl + F | Focus search |
+| Ctrl + P | Manage projects |
+| Ctrl + E | Export the filtered log |
+| ↑ / ↓, Home / End, PgUp / PgDn | Move through the log |
+| Enter / Delete | Edit or request deletion of the selected entry |
+| Shift + F10 | Open the selected entry's menu |
+| Esc | Clear focused search or dismiss an editor |
+
+## Storage and upgrades
+
+Half Past works offline. Your history and current timer share one local SQLite file. Close the app and back up that file before moving or replacing an installation.
+
+| How you run it | Default database |
+| --- | --- |
+| From source | `data/time_tracker.db` beside `main.py` |
+| Windows executable | `%LOCALAPPDATA%\Half Past\time_tracker.db` |
+
+For compatibility the executable first checks for an existing `data\time_tracker.db` or `_internal\data\time_tracker.db` relative to the executable. A new one-file build stores data outside PyInstaller’s temporary extraction folder.
+
+If the previous Desktop Time Tracker installation is in a separate folder, copy the backed-up database to the corresponding location above before first launch, or pass its path explicitly on each launch. A missing path creates a new log.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+.\HalfPast.exe --database "D:\Timesheets\time_tracker.db"
+python main.py --database "D:\Timesheets\time_tracker.db"
 ```
 
-Build as single executable:
+## Build on Windows
+
+Run these commands from PowerShell in the repository. The build script creates an isolated `.venv`, installs the pinned PyInstaller dependency and checks startup against a temporary database. Use `-Python` to supply a dedicated build environment instead.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build_exe.ps1 -OneFile
+.\build_exe.ps1             # dist\HalfPast\HalfPast.exe and its dependencies
+.\build_exe.ps1 -OneFile    # dist\HalfPast.exe
 ```
 
-Build output:
+Keep personal data outside `dist`. Rebuilding replaces the bundle.
 
-- Folder mode: `dist\DesktopTimeTracker\DesktopTimeTracker.exe`
-- One-file mode: `dist\DesktopTimeTracker.exe`
+## Test
 
-## GitHub Project Metadata
-
-Use this in repository settings:
-
-- Repository name: `desktop-time-tracker-python`
-- Project title: `Desktop Time Tracker (Python + Tkinter + SQLite)`
-- About description: `Offline desktop time-tracking app with projects, manual entries, edit/delete, search, sorting, CSV export, and EXE build script.`
-- Topics: `python, tkinter, sqlite, desktop-app, time-tracker, productivity, csv-export, pyinstaller, windows, offline`
-- License: `MIT`
-
-First release:
-
-- Tag: `v1.0.0`
-- Title: `First stable release: Desktop Time Tracker`
-- Notes: `Live timer, projects, manual/edit entries, filters, search, sorting, CSV export, and EXE build script.`
-
-## Project Structure
-
-- `main.py` - app entry point
-- `app.py` - UI and app logic
-- `database.py` - SQLite data layer
-- `build_exe.ps1` - EXE build script
-- `requirements.txt` - runtime dependencies (none)
-- `requirements-dev.txt` - dev/build dependencies
-- `.gitignore` - Git ignore rules
-- `LICENSE` - MIT license
-
-## Publish to GitHub
-
-```bash
-git init
-git add .
-git commit -m "Initial commit: Desktop Time Tracker app"
-git branch -M main
-git remote add origin <YOUR_REPO_URL>
-git push -u origin main
+```sh
+python -m unittest discover -s tests -v
 ```
 
+Set `HALF_PAST_TEST_UI=1` to include the Tk integration tests. They use temporary databases and open real windows. The [workflow](.github/workflows/ci.yml) runs the suite on Windows and Ubuntu, then builds and checks the standalone Windows app.
+
+```powershell
+$env:HALF_PAST_TEST_UI = '1'
+python -m unittest discover -s tests -v
+```
+
+```sh
+HALF_PAST_TEST_UI=1 xvfb-run -a python -m unittest discover -s tests -v
+```
+
+[MIT license](LICENSE)

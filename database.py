@@ -3,7 +3,6 @@ from __future__ import annotations
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
-from typing import Optional
 
 DATETIME_FMT = "%Y-%m-%d %H:%M:%S"
 
@@ -38,6 +37,7 @@ class TimeTrackerDB:
             );
 
             CREATE INDEX IF NOT EXISTS idx_entries_start_time ON entries(start_time);
+            CREATE INDEX IF NOT EXISTS idx_entries_end_time ON entries(end_time);
             CREATE INDEX IF NOT EXISTS idx_entries_project_id ON entries(project_id);
 
             CREATE TABLE IF NOT EXISTS active_session (
@@ -51,14 +51,12 @@ class TimeTrackerDB:
         self.conn.commit()
 
     def _ensure_default_project(self) -> None:
-        count = self.conn.execute("SELECT COUNT(*) AS cnt FROM projects").fetchone()["cnt"]
-        if count == 0:
-            now = datetime.now().strftime(DATETIME_FMT)
+        with self.conn:
             self.conn.execute(
-                "INSERT INTO projects(name, created_at) VALUES(?, ?)",
-                ("General", now),
+                """INSERT INTO projects(name, created_at)
+                   SELECT 'General', ? WHERE NOT EXISTS (SELECT 1 FROM projects)""",
+                (datetime.now().strftime(DATETIME_FMT),),
             )
-            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -69,30 +67,49 @@ class TimeTrackerDB:
         ).fetchall()
         return list(rows)
 
-    def add_project(self, name: str) -> None:
+    def add_project(self, name: str) -> int:
         clean = name.strip()
         if not clean:
             raise ValueError("Project name cannot be empty.")
         now = datetime.now().strftime(DATETIME_FMT)
-        self.conn.execute(
-            "INSERT INTO projects(name, created_at) VALUES(?, ?)",
-            (clean, now),
-        )
-        self.conn.commit()
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO projects(name, created_at) VALUES(?, ?)",
+                (clean, now),
+            )
+            return cur.lastrowid
+
+    def rename_project(self, project_id: int, name: str) -> None:
+        clean = name.strip()
+        if not clean:
+            raise ValueError("Project name cannot be empty.")
+        with self.conn:
+            cur = self.conn.execute("UPDATE projects SET name=? WHERE id=?", (clean, project_id))
+            if not cur.rowcount:
+                raise ValueError("Project not found.")
 
     def delete_project(self, project_id: int) -> None:
-        has_entries = self.conn.execute(
-            "SELECT COUNT(*) AS cnt FROM entries WHERE project_id = ?",
-            (project_id,),
-        ).fetchone()["cnt"]
-        if has_entries:
-            raise ValueError("Project cannot be deleted because it has time entries.")
+        # Older schemas cascade project deletes to active_session. Guard the
+        # checks and delete with the same write lock, even with two windows.
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self.conn.execute("SELECT 1 FROM active_session WHERE project_id=?", (project_id,)).fetchone():
+                raise ValueError("Stop the timer before deleting this project.")
+            if self.conn.execute("SELECT 1 FROM entries WHERE project_id=?", (project_id,)).fetchone():
+                raise ValueError("Move this project's time entries before deleting it.")
+            if self.conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 1:
+                raise ValueError("Keep at least one project in your time log.")
+            if not self.conn.execute("DELETE FROM projects WHERE id=?", (project_id,)).rowcount:
+                raise ValueError("Project not found.")
 
-        self.conn.execute("DELETE FROM active_session WHERE project_id = ?", (project_id,))
-        cur = self.conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
-        self.conn.commit()
-        if cur.rowcount == 0:
-            raise ValueError("Project not found.")
+    @staticmethod
+    def _values(project_id: int, description: str, start_dt: datetime, end_dt: datetime) -> tuple:
+        start = start_dt.replace(microsecond=0)
+        end = end_dt.replace(microsecond=0)
+        seconds = int((end - start).total_seconds())
+        if seconds <= 0:
+            raise ValueError("End time must be later than start time.")
+        return project_id, description.strip(), start.isoformat(" "), end.isoformat(" "), seconds
 
     def create_entry(
         self,
@@ -100,32 +117,25 @@ class TimeTrackerDB:
         description: str,
         start_dt: datetime,
         end_dt: datetime,
-    ) -> None:
-        duration = int((end_dt - start_dt).total_seconds())
-        if duration <= 0:
-            raise ValueError("End time must be later than start time.")
+    ) -> int:
+        with self.conn:
+            return self._insert_entry(project_id, description, start_dt, end_dt)
 
-        now = datetime.now().strftime(DATETIME_FMT)
-        self.conn.execute(
+    def _insert_entry(self, project_id, description, start_dt, end_dt) -> int:
+        values = self._values(project_id, description, start_dt, end_dt)
+        cur = self.conn.execute(
             """
             INSERT INTO entries(project_id, description, start_time, end_time, duration_seconds, created_at)
             VALUES(?, ?, ?, ?, ?, ?)
             """,
-            (
-                project_id,
-                description.strip(),
-                start_dt.strftime(DATETIME_FMT),
-                end_dt.strftime(DATETIME_FMT),
-                duration,
-                now,
-            ),
+            (*values, datetime.now().strftime(DATETIME_FMT)),
         )
-        self.conn.commit()
+        return cur.lastrowid
 
     def list_entries(
         self,
-        from_date: Optional[date] = None,
-        to_date: Optional[date] = None,
+        from_date: date | None = None,
+        to_date: date | None = None,
     ) -> list[sqlite3.Row]:
         query = """
             SELECT
@@ -143,25 +153,24 @@ class TimeTrackerDB:
         conditions = []
 
         if from_date is not None:
-            conditions.append("date(e.start_time) >= ?")
+            conditions.append("e.start_time >= ?")
             params.append(from_date.isoformat())
         if to_date is not None:
-            conditions.append("date(e.start_time) <= ?")
-            params.append(to_date.isoformat())
+            conditions.append("e.start_time <= ?")
+            params.append(to_date.isoformat() + " 23:59:59")
 
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
 
-        query += " ORDER BY e.start_time DESC"
+        query += " ORDER BY e.start_time DESC, e.id DESC"
 
         rows = self.conn.execute(query, params).fetchall()
         return list(rows)
 
     def delete_entry(self, entry_id: int) -> None:
-        cur = self.conn.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
-        self.conn.commit()
-        if cur.rowcount == 0:
-            raise ValueError("Entry not found.")
+        with self.conn:
+            if not self.conn.execute("DELETE FROM entries WHERE id = ?", (entry_id,)).rowcount:
+                raise ValueError("Entry not found.")
 
     def update_entry(
         self,
@@ -171,33 +180,15 @@ class TimeTrackerDB:
         start_dt: datetime,
         end_dt: datetime,
     ) -> None:
-        duration = int((end_dt - start_dt).total_seconds())
-        if duration <= 0:
-            raise ValueError("End time must be later than start time.")
-
-        cur = self.conn.execute(
-            """
-            UPDATE entries
-            SET
-                project_id = ?,
-                description = ?,
-                start_time = ?,
-                end_time = ?,
-                duration_seconds = ?
-            WHERE id = ?
-            """,
-            (
-                project_id,
-                description.strip(),
-                start_dt.strftime(DATETIME_FMT),
-                end_dt.strftime(DATETIME_FMT),
-                duration,
-                entry_id,
-            ),
-        )
-        self.conn.commit()
-        if cur.rowcount == 0:
-            raise ValueError("Entry not found.")
+        values = self._values(project_id, description, start_dt, end_dt)
+        with self.conn:
+            cur = self.conn.execute(
+                """UPDATE entries SET project_id=?, description=?, start_time=?,
+                   end_time=?, duration_seconds=? WHERE id=?""",
+                (*values, entry_id),
+            )
+            if not cur.rowcount:
+                raise ValueError("Entry not found.")
 
     def set_active_session(
         self,
@@ -205,24 +196,31 @@ class TimeTrackerDB:
         description: str,
         start_dt: datetime,
     ) -> None:
-        self.conn.execute(
-            """
-            INSERT INTO active_session(id, project_id, description, start_time)
-            VALUES(1, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                project_id = excluded.project_id,
-                description = excluded.description,
-                start_time = excluded.start_time
-            """,
-            (project_id, description.strip(), start_dt.strftime(DATETIME_FMT)),
-        )
-        self.conn.commit()
+        with self.conn:
+            cur = self.conn.execute(
+                """INSERT INTO active_session(id, project_id, description, start_time)
+                   VALUES(1, ?, ?, ?) ON CONFLICT(id) DO NOTHING""",
+                (project_id, description.strip(), start_dt.strftime(DATETIME_FMT)),
+            )
+            if not cur.rowcount:
+                raise ValueError("A timer is already running. Check the current session.")
 
-    def clear_active_session(self) -> None:
-        self.conn.execute("DELETE FROM active_session WHERE id = 1")
-        self.conn.commit()
+    def finish_session(self, session: sqlite3.Row, end_dt: datetime) -> int:
+        """Claim just the session shown in this window. Roll back both writes on error."""
+        with self.conn:
+            cur = self.conn.execute(
+                """DELETE FROM active_session
+                   WHERE id=1 AND project_id=? AND start_time=? AND description=?""",
+                (session["project_id"], session["start_time"], session["description"]),
+            )
+            if not cur.rowcount:
+                raise ValueError("Another window changed the timer. Check the time log.")
+            return self._insert_entry(
+                session["project_id"], session["description"],
+                datetime.fromisoformat(session["start_time"]), end_dt,
+            )
 
-    def get_active_session(self) -> Optional[sqlite3.Row]:
+    def get_active_session(self) -> sqlite3.Row | None:
         row = self.conn.execute(
             """
             SELECT
@@ -238,12 +236,14 @@ class TimeTrackerDB:
         return row
 
     def total_seconds_between(self, start_dt: datetime, end_dt: datetime) -> int:
+        """Count only time inside [start, end), even across midnight or New Year."""
+        if start_dt >= end_dt:
+            return 0
         row = self.conn.execute(
-            """
-            SELECT COALESCE(SUM(duration_seconds), 0) AS total
-            FROM entries
-            WHERE start_time >= ? AND start_time < ?
-            """,
-            (start_dt.strftime(DATETIME_FMT), end_dt.strftime(DATETIME_FMT)),
+            """SELECT COALESCE(SUM(
+                   strftime('%s', MIN(end_time, :end)) - strftime('%s', MAX(start_time, :start))
+               ), 0)
+               FROM entries WHERE start_time < :end AND end_time > :start""",
+            {"start": start_dt.strftime(DATETIME_FMT), "end": end_dt.strftime(DATETIME_FMT)},
         ).fetchone()
-        return int(row["total"])
+        return int(row[0])

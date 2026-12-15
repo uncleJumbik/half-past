@@ -1,0 +1,51 @@
+name: Check Half Past
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ['3.10', '3.14']
+    env:
+      HALF_PAST_TEST_UI: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test desktop and storage on Windows
+        if: runner.os == 'Windows'
+        run: python -m unittest discover -s tests -v
+      - name: Test desktop and storage under Xvfb
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m unittest discover -s tests -v
+
+  standalone:
+    needs: tests
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Package and check the Windows executable
+        shell: pwsh
+        run: .\build_exe.ps1 -OneFile
+      - uses: actions/upload-artifact@v6
+        with:
+          name: HalfPast-Windows
+          path: dist/HalfPast.exe
+          if-no-files-found: error
+          retention-days: 14

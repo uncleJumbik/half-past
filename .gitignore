@@ -6,6 +6,10 @@ venv/
 
 # App data
 data/
+*.db
+*.db-*
+*.sqlite*
+*.csv
 
 # Build artifacts
 build/
